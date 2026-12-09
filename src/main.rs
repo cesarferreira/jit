@@ -2008,27 +2008,12 @@ fn fetch_issue_pull_requests(
     base_url: &str,
     issue_id: &str,
 ) -> Result<Vec<JiraPullRequest>> {
-    let url = format!(
-        "{}/rest/dev-status/latest/issue/detail?issueId={}&applicationType=GitHub&dataType=pullrequest",
-        base_url, issue_id
-    );
-
-    let response = client
-        .get(&url)
-        .send()
-        .context("Failed to send request to Jira dev-status API")?;
-
-    let response = api::checked_response(response).context("Jira dev-status request failed")?;
-
-    let dev_status: JiraDevStatusResponse = response
-        .json()
-        .context("Failed to parse Jira dev-status response")?;
-
-    Ok(dev_status
-        .detail
-        .into_iter()
-        .flat_map(|detail| detail.pull_requests.into_iter())
-        .collect())
+    Ok(
+        fetch_dev_status_details(client, base_url, issue_id, "pullrequest")?
+            .into_iter()
+            .flat_map(|detail| detail.pull_requests.into_iter())
+            .collect(),
+    )
 }
 
 fn fetch_issue_branches(
@@ -2036,27 +2021,58 @@ fn fetch_issue_branches(
     base_url: &str,
     issue_id: &str,
 ) -> Result<Vec<JiraBranch>> {
-    let url = format!(
-        "{}/rest/dev-status/latest/issue/detail?issueId={}&applicationType=GitHub&dataType=branch",
-        base_url, issue_id
-    );
+    Ok(
+        fetch_dev_status_details(client, base_url, issue_id, "branch")?
+            .into_iter()
+            .flat_map(|detail| detail.branches.into_iter())
+            .collect(),
+    )
+}
 
-    let response = client
-        .get(&url)
-        .send()
-        .context("Failed to send request to Jira dev-status API")?;
+/// The development panel is keyed by integration: the legacy DVCS connector reports
+/// as `GitHub`, while the GitHub for Jira app reports as
+/// `oAuth-com.github.integration.production`. Ask the summary endpoint which
+/// integrations hold `data_type` for this issue, then fetch details from each.
+fn fetch_dev_status_details(
+    client: &Client,
+    base_url: &str,
+    issue_id: &str,
+    data_type: &str,
+) -> Result<Vec<JiraDevStatusDetail>> {
+    let summary: Value = api::checked_response(
+        client
+            .get(format!("{}/rest/dev-status/latest/issue/summary", base_url))
+            .query(&[("issueId", issue_id)])
+            .send()
+            .context("Failed to send request to Jira dev-status API")?,
+    )
+    .context("Jira dev-status summary request failed")?
+    .json()
+    .context("Failed to parse Jira dev-status summary response")?;
 
-    let response = api::checked_response(response).context("Jira dev-status request failed")?;
+    let application_types: Vec<String> = summary["summary"][data_type]["byInstanceType"]
+        .as_object()
+        .map(|types| types.keys().cloned().collect())
+        .unwrap_or_default();
 
-    let dev_status: JiraDevStatusResponse = response
-        .json()
-        .context("Failed to parse Jira dev-status response")?;
-
-    Ok(dev_status
-        .detail
-        .into_iter()
-        .flat_map(|detail| detail.branches.into_iter())
-        .collect())
+    let mut details = Vec::new();
+    for application_type in application_types {
+        let response = client
+            .get(format!("{}/rest/dev-status/latest/issue/detail", base_url))
+            .query(&[
+                ("issueId", issue_id),
+                ("applicationType", application_type.as_str()),
+                ("dataType", data_type),
+            ])
+            .send()
+            .context("Failed to send request to Jira dev-status API")?;
+        let response = api::checked_response(response).context("Jira dev-status request failed")?;
+        let dev_status: JiraDevStatusResponse = response
+            .json()
+            .context("Failed to parse Jira dev-status response")?;
+        details.extend(dev_status.detail);
+    }
+    Ok(details)
 }
 
 fn fetch_pull_requests_for_tickets(
@@ -3138,6 +3154,7 @@ fn display_detailed_ticket(
 
 #[cfg(test)]
 mod tests {
+    const SUMMARY: &str = r#"{"summary":{"pullrequest":{"overall":{"count":1},"byInstanceType":{"oAuth-com.github.integration.production":{"count":1,"name":"GitHub"}}}}}"#;
     use super::*;
     use std::fs;
     use std::io::{Read, Write};
@@ -3998,32 +4015,56 @@ user_email = "user@example.com"
 
     #[test]
     fn fetch_issue_pull_requests_flattens_dev_status_response() {
-        let (base_url, requests, handle) = spawn_test_server(
-            "HTTP/1.1 200 OK",
-            r#"{"detail":[{"pullRequests":[{"id":"1","name":"First PR","status":"OPEN","url":"https://github.com/org/repo/pull/1","lastUpdate":"2026-04-10T09:00:00.000+00:00"}]},{"pullRequests":[{"id":"2","name":"Second PR","status":"MERGED","url":"https://github.com/org/repo/pull/2","lastUpdate":"2026-04-10T10:00:00.000+00:00"}]}]}"#,
-        );
+        let (base_url, requests, handle) = spawn_sequence_server(vec![
+            ("HTTP/1.1 200 OK", SUMMARY),
+            (
+                "HTTP/1.1 200 OK",
+                r#"{"detail":[{"pullRequests":[{"id":"1","name":"First PR","status":"OPEN","url":"https://github.com/org/repo/pull/1","lastUpdate":"2026-04-10T09:00:00.000+00:00"}]},{"pullRequests":[{"id":"2","name":"Second PR","status":"MERGED","url":"https://github.com/org/repo/pull/2","lastUpdate":"2026-04-10T10:00:00.000+00:00"}]}]}"#,
+            ),
+        ]);
         let client = create_jira_client("user@example.com", "token").expect("client");
 
         let pull_requests = fetch_issue_pull_requests(&client, &base_url, "10001")
             .expect("PR fetch should succeed");
-        let request = requests
-            .recv_timeout(Duration::from_secs(2))
-            .expect("request should be captured");
+        let requests = collect_requests(requests, 2);
         handle.join().expect("server thread should finish");
 
         assert_eq!(pull_requests.len(), 2);
         assert_eq!(pull_requests[0].name.as_deref(), Some("First PR"));
         assert_eq!(pull_requests[1].name.as_deref(), Some("Second PR"));
-        assert!(request.starts_with("GET /rest/dev-status/latest/issue/detail?issueId=10001"));
+        assert!(requests[0].starts_with("GET /rest/dev-status/latest/issue/summary?issueId=10001"));
+        // The integration key comes from the summary, not a hardcoded "GitHub".
+        assert!(requests[1].starts_with(
+            "GET /rest/dev-status/latest/issue/detail?issueId=10001&applicationType=oAuth-com.github.integration.production&dataType=pullrequest"
+        ));
+    }
+
+    #[test]
+    fn fetch_issue_pull_requests_skips_detail_when_summary_has_none() {
+        let (base_url, requests, handle) = spawn_test_server(
+            "HTTP/1.1 200 OK",
+            r#"{"summary":{"pullrequest":{"overall":{"count":0},"byInstanceType":{}}}}"#,
+        );
+        let client = create_jira_client("user@example.com", "token").expect("client");
+
+        let pull_requests = fetch_issue_pull_requests(&client, &base_url, "10001")
+            .expect("PR fetch should succeed");
+        let requests = collect_requests(requests, 1);
+        handle.join().expect("server thread should finish");
+
+        assert!(pull_requests.is_empty());
+        assert!(requests[0].contains("/issue/summary?issueId=10001"));
     }
 
     #[test]
     fn fetch_pull_requests_for_tickets_maps_results_by_ticket_key() {
         let (base_url, requests, handle) = spawn_sequence_server(vec![
+            ("HTTP/1.1 200 OK", SUMMARY),
             (
                 "HTTP/1.1 200 OK",
                 r#"{"detail":[{"pullRequests":[{"id":"1","name":"First PR","status":"OPEN","url":"https://github.com/org/repo/pull/1","lastUpdate":"2026-04-10T09:00:00.000+00:00"}]}]}"#,
             ),
+            ("HTTP/1.1 200 OK", SUMMARY),
             (
                 "HTTP/1.1 200 OK",
                 r#"{"detail":[{"pullRequests":[{"id":"2","name":"Second PR","status":"MERGED","url":"https://github.com/org/repo/pull/2","lastUpdate":"2026-04-10T10:00:00.000+00:00"}]}]}"#,
@@ -4037,13 +4078,13 @@ user_email = "user@example.com"
 
         let mapped = fetch_pull_requests_for_tickets(&client, &base_url, &tickets)
             .expect("PR mapping should succeed");
-        let requests = collect_requests(requests, 2);
+        let requests = collect_requests(requests, 4);
         handle.join().expect("server thread should finish");
 
         assert_eq!(mapped["RW-123"].len(), 1);
         assert_eq!(mapped["RW-124"].len(), 1);
         assert!(requests[0].contains("issueId=10001"));
-        assert!(requests[1].contains("issueId=10002"));
+        assert!(requests[2].contains("issueId=10002"));
     }
 
     #[test]

@@ -236,6 +236,10 @@ fn show_full_ticket_query_prints_details_description_comments_and_prs() {
         ),
         (
             "HTTP/1.1 200 OK",
+            r#"{"summary":{"pullrequest":{"overall":{"count":1},"byInstanceType":{"GitHub":{"count":1,"name":"GitHub"}}}}}"#,
+        ),
+        (
+            "HTTP/1.1 200 OK",
             r##"{"detail":[{"pullRequests":[{"id":"#42","name":"Implement release workflow","status":"OPEN","url":"https://github.com/org/repo/pull/42","lastUpdate":"2026-04-10T11:00:00.000+00:00"}]}]}"##,
         ),
     ]);
@@ -265,12 +269,18 @@ fn show_full_ticket_query_prints_details_description_comments_and_prs() {
     let first = requests
         .recv_timeout(Duration::from_secs(2))
         .expect("issue request should be captured");
+    let summary = requests
+        .recv_timeout(Duration::from_secs(2))
+        .expect("dev-status summary request should be captured");
     let second = requests
         .recv_timeout(Duration::from_secs(2))
         .expect("PR request should be captured");
     assert!(first.starts_with("GET /rest/api/3/issue/RW-123?fields="));
     assert!(first.contains("comment"));
     assert!(first.contains("description"));
+    assert!(
+        summary.starts_with("GET /rest/dev-status/latest/issue/summary?issueId=10001 HTTP/1.1")
+    );
     assert!(second.starts_with(
         "GET /rest/dev-status/latest/issue/detail?issueId=10001&applicationType=GitHub&dataType=pullrequest HTTP/1.1"
     ));
