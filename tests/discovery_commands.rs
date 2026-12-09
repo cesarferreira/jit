@@ -281,3 +281,43 @@ fn search_uses_configured_sprint_field() {
     );
     server.join();
 }
+
+#[test]
+fn columns_resolves_board_status_ids_to_names_in_column_order() {
+    let (server, requests) = spawn_sequence_server(vec![
+        (
+            "HTTP/1.1 200 OK",
+            r#"{"columnConfig":{"columns":[{"name":"To Do","statuses":[{"id":"1"},{"id":"404"}]},{"name":"In Review","statuses":[{"id":"2"}]}]}}"#,
+        ),
+        (
+            "HTTP/1.1 200 OK",
+            r#"[{"id":"1","name":"Backlog","statusCategory":{"key":"new"}},{"id":"2","name":"Waiting for review","statusCategory":{"key":"indeterminate"}}]"#,
+        ),
+    ]);
+    let config = TempConfig::new(&server.base_url);
+    let output = run_jit([
+        "--config-file",
+        config.path_str(),
+        "columns",
+        "--board",
+        "88",
+        "--json",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let result: Value = serde_json::from_str(&stdout(&output)).unwrap();
+    assert_eq!(result["board"], 88);
+    assert_eq!(result["columns"][0]["name"], "To Do");
+    assert_eq!(result["columns"][0]["statuses"][0]["name"], "Backlog");
+    assert_eq!(result["columns"][0]["statuses"][0]["category"], "new");
+    // Unknown ids are kept, with null name, rather than dropped.
+    assert_eq!(result["columns"][0]["statuses"][1]["id"], "404");
+    assert_eq!(result["columns"][0]["statuses"][1]["name"], Value::Null);
+    assert_eq!(
+        result["columns"][1]["statuses"][0]["name"],
+        "Waiting for review"
+    );
+    let captured = collect_requests(&requests, 2);
+    assert!(captured[0].starts_with("GET /rest/agile/1.0/board/88/configuration "));
+    assert!(captured[1].starts_with("GET /rest/api/3/status "));
+    server.join();
+}

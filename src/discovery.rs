@@ -28,6 +28,14 @@ pub(crate) struct BoardsArgs {
 }
 
 #[derive(Args, Debug)]
+pub(crate) struct ColumnsArgs {
+    #[arg(long)]
+    pub board: u64,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
 pub(crate) struct SprintsArgs {
     #[arg(long)]
     pub board: u64,
@@ -238,6 +246,71 @@ pub(crate) fn run_sprints(client: &Client, base: &str, args: &SprintsArgs) -> Re
                 text(&sprint["name"]),
                 text(&sprint["state"])
             );
+        }
+    }
+    Ok(())
+}
+
+/// A board's columns in display order, each with the statuses mapped to it.
+pub(crate) fn run_columns(client: &Client, base: &str, args: &ColumnsArgs) -> Result<()> {
+    let config = json_response(
+        client
+            .get(format!(
+                "{base}/rest/agile/1.0/board/{}/configuration",
+                args.board
+            ))
+            .send()?,
+    )?;
+    // The board configuration only carries status ids; resolve names and categories.
+    let statuses = json_response(client.get(format!("{base}/rest/api/3/status")).send()?)?;
+    let by_id: std::collections::HashMap<&str, &Value> = statuses
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .filter_map(|s| Some((s["id"].as_str()?, s)))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let columns: Vec<Value> = config["columnConfig"]["columns"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("Jira board configuration is missing columns"))?
+        .iter()
+        .map(|column| {
+            let statuses: Vec<Value> = column["statuses"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s["id"].as_str())
+                .map(|id| {
+                    let status = by_id.get(id);
+                    json!({
+                        "id": id,
+                        "name": status.map(|s| s["name"].clone()).unwrap_or(Value::Null),
+                        "category": status
+                            .map(|s| s["statusCategory"]["key"].clone())
+                            .unwrap_or(Value::Null),
+                    })
+                })
+                .collect();
+            json!({"name": column["name"], "statuses": statuses})
+        })
+        .collect();
+
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({"board": args.board, "columns": columns}))?
+        );
+    } else {
+        for column in &columns {
+            let names: Vec<&str> = column["statuses"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|s| s["name"].as_str().or(s["id"].as_str()).unwrap_or(""))
+                .collect();
+            println!("{}: {}", text(&column["name"]), names.join(", "));
         }
     }
     Ok(())

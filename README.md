@@ -344,6 +344,7 @@ Search follows Jira pagination up to `--limit` (50 by default). JSON returns an 
 jit boards --project RW --json
 jit sprints --board 123 --state active --json
 jit sprints --board 123 --state active,future --json
+jit columns --board 123 --json   # board columns in order, with the statuses mapped to each
 ```
 
 Omit `--project` to list accessible boards. Sprint state accepts `active`, `future`, `closed`, or a comma-separated combination. Use the returned board ID with creation or `edit --current-sprint --board ID`.

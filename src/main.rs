@@ -43,6 +43,8 @@ enum Commands {
     Boards(discovery::BoardsArgs),
     /// List sprints on a board
     Sprints(discovery::SprintsArgs),
+    /// List a board's columns and the statuses mapped to each
+    Columns(discovery::ColumnsArgs),
     /// List available workflow transitions for an issue
     Transitions(workflow::TransitionsArgs),
     /// Move an issue through its workflow
@@ -512,6 +514,7 @@ fn main() {
         Some(Commands::Search(a)) => &mut a.json,
         Some(Commands::Boards(a)) => &mut a.json,
         Some(Commands::Sprints(a)) => &mut a.json,
+        Some(Commands::Columns(a)) => &mut a.json,
         Some(Commands::Transitions(a)) => &mut a.json,
         Some(Commands::Transition(a)) => &mut a.json,
         Some(Commands::Comment(a)) => &mut a.json,
@@ -571,6 +574,7 @@ fn run(args: Cli) -> Result<()> {
         }
         Some(Commands::Boards(a)) => discovery::run_boards(&client, &config.base_url, &a),
         Some(Commands::Sprints(a)) => discovery::run_sprints(&client, &config.base_url, &a),
+        Some(Commands::Columns(a)) => discovery::run_columns(&client, &config.base_url, &a),
         Some(Commands::Transitions(a)) => workflow::run_transitions(&client, &config.base_url, &a),
         Some(Commands::Transition(a)) => workflow::run_transition(&client, &config.base_url, &a),
         Some(Commands::Comment(a)) => workflow::run_comment(&client, &config.base_url, &a),
