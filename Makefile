@@ -1,9 +1,6 @@
-.PHONY: install install-release test release
+.PHONY: install test release
 
 install:
-	cargo install --path .
-
-install-release:
 	cargo install --path . --locked --bins
 
 test:
